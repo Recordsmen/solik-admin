@@ -1,0 +1,197 @@
+{
+  "_comment": "FAKE numbers for judging the layout. Counts are for 30 days per platform; the page scales them to the chosen range. Crashes are not scaled. The server card uses the region ids, titles, store and chain counts of the public API (checked 28 Nov 2026) with fake data ages (ageHours): one region is stale on purpose so the red state shows.",
+  "days": 30,
+  "android": {
+    "topline": {
+      "activeUsers": 1180,
+      "newUsers": 640,
+      "events": 48200
+    },
+    "funnel": [
+      { "key": "onboarding_completed", "users": 610 },
+      { "key": "search", "users": 540 },
+      { "key": "basket_item_added", "users": 455 },
+      { "key": "plan_generated", "users": 330 },
+      { "key": "plan_selected", "users": 262 },
+      { "key": "trip_started", "users": 148 },
+      { "key": "trip_completed", "users": 121 }
+    ],
+    "basketSources": {
+      "search": 1210,
+      "product": 640,
+      "home": 230,
+      "deal": 395
+    },
+    "plans": {
+      "one_store_near": 96,
+      "one_store_cheapest": 74,
+      "balanced": 105,
+      "max_savings": 61,
+      "urgent": 26
+    },
+    "deals": {
+      "opened": { "ramilevi": 140, "shufersal": 118, "victory": 61, "osherad": 44, "tivtaam": 33, "superpharm": 29, "hazihinam": 21, "yochananof": 12 },
+      "added": { "ramilevi": 58, "shufersal": 49, "victory": 22, "osherad": 15, "tivtaam": 12, "superpharm": 9, "hazihinam": 6, "yochananof": 3 }
+    },
+    "recipes": {
+      "recipe_open": 220,
+      "recipe_add_to_basket": 78,
+      "recipe_save": 96
+    },
+    "priceAlerts": {
+      "follows": { "product": 84, "type": 29 },
+      "unfollows": 11
+    },
+    "sharing": {
+      "events": { "share_product": 61, "share_basket": 33, "share_list": 22, "open_shared_list": 14 },
+      "modes": { "view": 27, "edit": 9 }
+    },
+    "sync": {
+      "providers": { "google": 38 },
+      "deleted": 2
+    },
+    "stock": {
+      "reports": { "product": 27, "search": 18 },
+      "notOnShelf": { "shufersal": 41, "ramilevi": 35, "victory": 9, "tivtaam": 4 }
+    },
+    "versions": {
+      "1.2.0": 610,
+      "1.1.0": 390,
+      "1.0.0": 180
+    },
+    "languages": {
+      "he": 310,
+      "ru": 240,
+      "en": 180,
+      "ar": 150,
+      "uk": 80,
+      "fr": 40
+    },
+    "countries": {
+      "Israel": 720,
+      "Ukraine": 140,
+      "United States": 80,
+      "Germany": 40,
+      "France": 30
+    }
+  },
+  "ios": {
+    "topline": {
+      "activeUsers": 1690,
+      "newUsers": 910,
+      "events": 71400
+    },
+    "funnel": [
+      { "key": "onboarding_completed", "users": 880 },
+      { "key": "search", "users": 790 },
+      { "key": "basket_item_added", "users": 690 },
+      { "key": "plan_generated", "users": 470 },
+      { "key": "plan_selected", "users": 388 },
+      { "key": "trip_started", "users": 215 },
+      { "key": "trip_completed", "users": 186 }
+    ],
+    "basketSources": {
+      "search": 1640,
+      "product": 930,
+      "home": 360,
+      "deal": 610
+    },
+    "plans": {
+      "one_store_near": 142,
+      "one_store_cheapest": 118,
+      "balanced": 161,
+      "max_savings": 88,
+      "urgent": 40
+    },
+    "deals": {
+      "opened": { "ramilevi": 205, "shufersal": 190, "victory": 92, "osherad": 61, "tivtaam": 52, "superpharm": 47, "hazihinam": 33, "yochananof": 19 },
+      "added": { "ramilevi": 80, "shufersal": 77, "victory": 35, "osherad": 23, "tivtaam": 18, "superpharm": 13, "hazihinam": 9, "yochananof": 5 }
+    },
+    "recipes": {
+      "recipe_open": 335,
+      "recipe_add_to_basket": 121,
+      "recipe_save": 158
+    },
+    "priceAlerts": {
+      "follows": { "product": 129, "type": 47 },
+      "unfollows": 17
+    },
+    "sharing": {
+      "events": { "share_product": 98, "share_basket": 52, "share_list": 41, "open_shared_list": 29 },
+      "modes": { "view": 49, "edit": 21 }
+    },
+    "sync": {
+      "providers": { "apple": 44, "google": 17 },
+      "deleted": 3
+    },
+    "stock": {
+      "reports": { "product": 39, "search": 31 },
+      "notOnShelf": { "shufersal": 62, "ramilevi": 58, "victory": 14, "tivtaam": 7 }
+    },
+    "versions": {
+      "1.2.0": 980,
+      "1.1.0": 540,
+      "1.0.0": 170
+    },
+    "languages": {
+      "he": 390,
+      "ru": 210,
+      "en": 260,
+      "ar": 120,
+      "uk": 70,
+      "fr": 30
+    },
+    "countries": {
+      "Israel": 1010,
+      "Ukraine": 190,
+      "United States": 150,
+      "Germany": 70,
+      "France": 45
+    }
+  },
+  "crashes": {
+    "android": {
+      "versions": [
+        { "version": "1.2.0", "activeUsers": 610, "crashedUsers": 3 },
+        { "version": "1.1.0", "activeUsers": 390, "crashedUsers": 5 },
+        { "version": "1.0.0", "activeUsers": 180, "crashedUsers": 4 }
+      ],
+      "issues": [
+        { "id": "demo-a1", "title": "SearchComponent.kt line 88", "subtitle": "java.lang.IllegalStateException: Not on main thread", "type": "FATAL", "events": 11, "users": 7, "lastSeen": "2026-11-27T16:10:00Z" },
+        { "id": "demo-a2", "title": "BasketRepository.kt line 142", "subtitle": "java.io.IOException: No space left on device", "type": "FATAL", "events": 4, "users": 3, "lastSeen": "2026-11-26T09:05:00Z" },
+        { "id": "demo-a3", "title": "Input dispatching timed out", "subtitle": "ANR in com.olikbobik.sal", "type": "ANR", "events": 3, "users": 3, "lastSeen": "2026-11-25T21:40:00Z" },
+        { "id": "demo-a4", "title": "PlanMapper.kt line 41", "subtitle": "java.lang.NumberFormatException", "type": "NON_FATAL", "events": 2, "users": 2, "lastSeen": "2026-11-23T12:11:00Z" }
+      ]
+    },
+    "ios": {
+      "versions": [
+        { "version": "1.2.0", "activeUsers": 980, "crashedUsers": 2 },
+        { "version": "1.1.0", "activeUsers": 540, "crashedUsers": 4 },
+        { "version": "1.0.0", "activeUsers": 170, "crashedUsers": 1 }
+      ],
+      "issues": [
+        { "id": "demo-i1", "title": "PlanView.swift line 132", "subtitle": "EXC_BAD_ACCESS KERN_INVALID_ADDRESS", "type": "FATAL", "events": 5, "users": 4, "lastSeen": "2026-11-27T07:48:00Z" },
+        { "id": "demo-i2", "title": "BasketScreen.uikit", "subtitle": "kotlin.IllegalStateException: Already resumed", "type": "FATAL", "events": 2, "users": 2, "lastSeen": "2026-11-24T15:30:00Z" },
+        { "id": "demo-i3", "title": "ImageCache.swift line 57", "subtitle": "OutOfMemory while rendering", "type": "NON_FATAL", "events": 2, "users": 1, "lastSeen": "2026-11-22T19:02:00Z" }
+      ]
+    }
+  },
+  "server": {
+    "health": { "status": "ok", "version": "f3683889", "db": "ok" },
+    "regions": [
+      { "id": "gushdan", "title": "Gush Dan", "stores": 406, "chains": 23, "bundleBytes": 15002556, "ageHours": 0.3 },
+      { "id": "petahtikva", "title": "Petah Tikva · Kfar Saba · Ra'anana", "stores": 200, "chains": 23, "bundleBytes": 9985188, "ageHours": 0.3 },
+      { "id": "sharon", "title": "Netanya · Hadera", "stores": 202, "chains": 19, "bundleBytes": 10255846, "ageHours": 0.4 },
+      { "id": "shfela", "title": "Rishon LeZion · Rehovot · Modi'in", "stores": 218, "chains": 22, "bundleBytes": 11078155, "ageHours": 0.5 },
+      { "id": "haifa", "title": "Haifa & Krayot", "stores": 153, "chains": 18, "bundleBytes": 8983502, "ageHours": 0.6 },
+      { "id": "jezreel", "title": "Afula · Nazareth · Jezreel Valley", "stores": 85, "chains": 19, "bundleBytes": 6315380, "ageHours": 0.7 },
+      { "id": "westgalilee", "title": "Akko · Nahariya · Karmiel", "stores": 60, "chains": 13, "bundleBytes": 5171268, "ageHours": 1.1 },
+      { "id": "uppergalilee", "title": "Upper Galilee · Tiberias · Golan", "stores": 54, "chains": 11, "bundleBytes": 3703605, "ageHours": 1.4 },
+      { "id": "jerusalem", "title": "Jerusalem", "stores": 209, "chains": 19, "bundleBytes": 8703449, "ageHours": 2.0 },
+      { "id": "samaria", "title": "Samaria", "stores": 13, "chains": 7, "bundleBytes": 1739494, "ageHours": 31 },
+      { "id": "southcoast", "title": "Ashdod · Ashkelon · Kiryat Gat", "stores": 124, "chains": 18, "bundleBytes": 7557485, "ageHours": 3.2 },
+      { "id": "negev", "title": "Be'er Sheva · Negev", "stores": 120, "chains": 22, "bundleBytes": 7888015, "ageHours": 4.5 },
+      { "id": "eilat", "title": "Eilat · Arava", "stores": 22, "chains": 7, "bundleBytes": 2407887, "ageHours": 5.1 }
+    ]
+  }
+}
