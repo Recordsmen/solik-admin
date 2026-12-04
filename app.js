@@ -8,6 +8,12 @@
  *
  * Data loading lives in sources.js (loadReal / loadServer → MODEL); this file owns filters, sign-in,
  * demo data and rendering. Demo mode fills the same MODEL from demo-data.json.
+ *
+ * The "Shops" card (open market P2 S4) is the moderation queue; its "Price checks" tab (open market P5 S2) only shows the
+ * checks of the shops' prices (recording them stays a command on the laptop, decision 69 (а)). The card signs the
+ * operator in a second way — Sign in with Google's ID token of the same OAuth client — and sends that token to the Solik
+ * server's /v1/admin/shops and /v1/admin/checks API. Its "Reports" tab (open market P8 S4) reads the shoppers' reports
+ * from /v1/admin/reports, read only: every decision stays `server reports` on the laptop.
  */
 
 const cfg = window.SOLIK_CONFIG;
@@ -184,6 +190,7 @@ function initAuth() {
   else {
     const t = setInterval(() => { if (window.google?.accounts?.oauth2) { clearInterval(t); ready(); } }, 100);
   }
+  initOperatorAuth();
 }
 
 function signIn() {
@@ -219,6 +226,23 @@ async function onToken(resp) {
   load();
 }
 
+// The cards' custom dimensions, created in GA4 with a one-off token that may edit the property's settings.
+function registerMissingDims() {
+  if (!cfg.clientId || !window.google?.accounts?.oauth2) return toast(NOT_SET_UP + ".");
+  google.accounts.oauth2.initTokenClient({
+    client_id: cfg.clientId,
+    scope: "https://www.googleapis.com/auth/analytics.edit",
+    callback: async (resp) => {
+      if (resp.error) return toast(`Not granted: ${resp.error}`);
+      try {
+        const created = await registerDims(resp.access_token, cfg.ga4PropertyId);
+        toast(created.length ? `Registered in GA4: ${created.join(", ")}. Data for them starts from now, within a day.` : "All dimensions were already registered.");
+        load();
+      } catch (e) { toast(`GA4 refused: ${e.message}`); }
+    },
+  }).requestAccessToken({ prompt: "consent" });
+}
+
 // Sessions saved before `missing` existed: ask Google which scopes the token has.
 async function checkScopes() {
   if (!auth || auth.missing) return;
@@ -235,6 +259,8 @@ function signOut() {
   if (auth?.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(auth.token, () => {});
   auth = null;
   writeJson(sessionStorage, TOKEN_KEY, null);
+  dropOperator();
+  shops.list = null;
   syncControls();
   load();
 }
@@ -262,6 +288,7 @@ async function load() {
   $("#signin-hint").hidden = analyticsOn;
 
   document.body.classList.add("loading");
+  refreshShops(); // on its own: its own token, its own errors
   const analyticsP = analyticsOn
     ? loadAnalytics(range).catch((e) => ({ model: {}, errors: { _all: e } }))
     : Promise.resolve({ model: {}, errors: {} });
@@ -276,17 +303,18 @@ async function load() {
 
 // ── Rendering helpers ────────────────────────────────────────────────────────
 
-function card(title, body, { span = 4, sub = "", key = "", errors = {}, empty = false, data = true } = {}) {
+function card(title, body, { span = 4, sub = "", key = "", errors = {}, empty = false, data = true, id = "" } = {}) {
   const err = errors[key] || errors._all;
   let content = body;
   if (err) {
     const msg = err.status === 403 && /insufficient authentication scopes/i.test(err.message)
       ? "Google access for this card wasn’t granted at sign-in. Use “Grant access” above and tick every box."
       : err.message;
-    content = `<div class="card-error"><strong>Couldn’t load.</strong> ${esc(msg)}</div>`;
+    content = `<div class="card-error"><strong>Couldn’t load.</strong> ${esc(msg)}${
+      /^Register GA4 custom dimension/.test(err.message) ? ` <button class="btn small" data-register-dims>Register them in GA4</button>` : ""}</div>`;
   }
   else if (empty) content = `<div class="card-empty">No data in this range yet.</div>`;
-  return `<section class="card span-${span}">
+  return `<section class="card span-${span}"${id ? ` id="${id}"` : ""}>
     <header class="card-head"><h2>${esc(title)}</h2>${prefs.demo && data ? '<span class="demo-pill">demo</span>' : ""}</header>
     ${sub ? `<p class="card-sub">${sub}</p>` : ""}
     ${content}
@@ -471,7 +499,7 @@ function analyticsCards(m, errors, range) {
   const share = range.days === 1 ? "today" : `${range.days} days`;
   const crashes = m.crashes || {};
   const scope = `${share} · ${PLATFORM_NAME[prefs.platform]} · ${prefs.includeQa ? "test devices included" : "test devices excluded"}`;
-  const optIn = "Only users who opted in count: Settings → Privacy → Usage statistics is off by default.";
+  const optIn = "From app 1.1.1 (decision 57) basic statistics come from everyone; detailed cards (deals, recipes, alerts, sharing, sync, stock) miss users who turned detailed statistics off. Before 1.1.1 only users who opted in counted.";
   return [
     card("Top line", m.topline ? toplineHtml(m.topline, crashes) : "", { span: 12, key: "topline", errors,
       sub: `${scope}. ${optIn}` }),
@@ -515,11 +543,666 @@ function analyticsCards(m, errors, range) {
 
 function render(m, errors, range, analyticsOn) {
   // Signed out (and not demo): only the public server card, plus the sign-in hint above.
-  const parts = [serverCard(m.server, errors.server)];
+  const parts = [serverCard(m.server, errors.server), shopsCard()];
   if (analyticsOn) parts.push(...analyticsCards(m, errors, range));
   let host = $("#cards");
   if (!host) { host = document.createElement("div"); host.id = "cards"; host.className = "cards"; $("#dashboard").append(host); }
   host.innerHTML = parts.join("");
+  mountShopsButton();
+}
+
+// ── Shops: moderation queue (open market P2 S4) ──────────────────────────────
+//
+// Uses the operator's Google *ID token* of this page's own OAuth client (Sign in with Google, `openid email`, no new
+// scopes, no key): the Solik server checks it and the email against SAL_OPERATOR_EMAILS. Only three actions exist on
+// the web (decision 67 (з)): approve, reject, block. Publishing, unblocking and deleting stay CLI commands on the laptop.
+
+const OP_KEY = "solik.admin.operator.v1";
+const SHOP_TABS = [
+  { key: "waiting", label: "Waiting", statuses: ["SUBMITTED"] },
+  { key: "active", label: "Active", statuses: ["ACTIVE"] },
+  { key: "closed", label: "Rejected and blocked", statuses: ["REJECTED", "BLOCKED"] },
+  { key: "drafts", label: "Drafts", statuses: ["DRAFT"] },
+  { key: "checks", label: "Price checks", statuses: null },
+  { key: "reports", label: "Reports", statuses: null },
+];
+const EVIDENCE = { visit: "Visited the shop", certificate_seen: "Saw the registration certificate", phone_callback: "Called back the shop’s public phone" };
+const REJECT_REASONS = {
+  not_found: "Not found in the registry", inactive: "Business not active", not_entitled: "Applicant can’t speak for the business",
+  duplicate: "Duplicate application", incomplete: "Application incomplete", not_a_shop: "Not a shop", other: "Other",
+};
+const KIND_NAMES = { COMPANY: "Company", PARTNERSHIP: "Partnership", COOPERATIVE: "Cooperative", NONPROFIT: "Non-profit", DEALER: "Sole proprietor" };
+const REGISTRY = {
+  FOUND_ACTIVE: ["ok", "Registry: active"], FOUND_INACTIVE: ["bad", "Registry: not active"], FOUND_UNKNOWN: ["warn", "Registry: unknown status"],
+  NOT_FOUND: ["bad", "Not in the registry"], UNAVAILABLE: ["warn", "Registry didn’t answer"], NOT_APPLICABLE: ["", "Checked by hand"],
+};
+const NAME_MATCH = { EXACT: ["ok", "name matches"], SIMILAR: ["warn", "name similar"], DIFFERENT: ["bad", "name differs"] };
+// data.gov.il «מאגר חברות - רשם החברות» (LLD P2 §5.2): the registry's own record of a company number.
+const REGISTRY_RESOURCE = "f004176c-b85f-4542-8901-7b3176f9a054";
+const DEMO_TIME_KEYS = new Set(["since", "createdAt", "submittedAt", "decidedAt", "at", "nextCheckAt", "hidesAt", "openUntil", "startedAt", "seenAt", "closedAt"]);
+
+let opAuth = readJson(sessionStorage, OP_KEY); // { token, exp, email } | null — Google's ID token, an hour long
+if (opAuth && opAuth.exp < Date.now() + 60_000) opAuth = null;
+const shops = { tab: "waiting", open: null, list: null, operator: "", details: {}, error: null, loading: false, busy: false, demo: null };
+// Price checks (open market P5 S2): read only. `list` is every task the server gave (newest first), `filter` a view of it.
+const checks = { list: null, details: {}, open: null, filter: "due", due: 0, overdue: 0, error: null };
+
+function decodeJwt(token) {
+  try {
+    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(decodeURIComponent(escape(atob(b64))));
+  } catch { return {}; }
+}
+
+function onIdToken(resp) {
+  if (!resp?.credential) return toast("Sign-in for moderation was cancelled.");
+  const claims = decodeJwt(resp.credential);
+  opAuth = { token: resp.credential, exp: (claims.exp || 0) * 1000, email: claims.email || "" };
+  writeJson(sessionStorage, OP_KEY, opAuth);
+  shops.error = null;
+  refreshShops();
+}
+
+function dropOperator(message) {
+  opAuth = null;
+  writeJson(sessionStorage, OP_KEY, null);
+  if (message) toast(message);
+}
+
+// Demo: day offsets in demo-data.json become times relative to now (like the server card's ages).
+function demoTimes(v) {
+  if (Array.isArray(v)) return v.map(demoTimes);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) =>
+      [k, DEMO_TIME_KEYS.has(k) && typeof x === "number" ? Math.round(Date.now() - x * 86_400_000) : demoTimes(x)]));
+  }
+  return v;
+}
+
+async function refreshShops() {
+  shops.loading = true;
+  renderShops();
+  try {
+    if (prefs.demo) {
+      await ensureDemo();
+      shops.demo ||= demoTimes(demoData.shops);
+      shops.list = shops.demo.list.map((d) => d.shop);
+      shops.operator = shops.demo.operator;
+      shops.details = Object.fromEntries(shops.demo.list.map((d) => [d.shop.id, d]));
+      shops.error = null;
+      const c = shops.demo.checks || { list: [], details: {}, due: 0, overdue: 0 };
+      Object.assign(checks, { list: c.list, details: c.details, due: c.due, overdue: c.overdue, error: null });
+    } else if (opAuth) {
+      if (opAuth.exp < Date.now() + 60_000) { dropOperator("Your moderation sign-in expired (Google gives it an hour) — sign in again."); shops.list = null; }
+      else {
+        const res = await loadShops(cfg.apiBase, opAuth.token);
+        shops.list = res.shops;
+        shops.operator = res.operator;
+        shops.details = {};
+        shops.error = null;
+        if (shops.open) await openShop(shops.open, false);
+        await refreshChecks();
+      }
+    } else {
+      shops.list = null;
+      shops.error = null;
+      checks.list = null;
+    }
+    await refreshReports();
+  } catch (e) {
+    shopsFailed(e);
+  }
+  shops.loading = false;
+  renderShops();
+}
+
+function shopsFailed(e) {
+  if (e.status === 401) { dropOperator(); shops.error = { message: "This Google account is not an operator on the server (SAL_OPERATOR_EMAILS), or its sign-in expired." }; }
+  else if (e.status === 404 && !e.code?.startsWith("no_shop")) shops.error = { message: "The moderation API is off on the server: SAL_OPERATOR_EMAILS is empty, or the server is older than open market P2 S4." };
+  else if (e.status === 403 && e.code === "origin") shops.error = { message: `The server doesn’t accept this page’s origin (${location.origin}); add it to SAL_ADMIN_ORIGINS.` };
+  else if (e.status === 429) shops.error = { message: "Too many requests — wait a little and refresh." };
+  else shops.error = { message: e.message || String(e) };
+}
+
+// The checks load on their own: an older server (before P5 S2) only loses this tab, not the queue.
+async function refreshChecks() {
+  try {
+    const res = await loadChecks(cfg.apiBase, opAuth.token);
+    Object.assign(checks, { list: res.checks, details: {}, due: res.due, overdue: res.overdue, error: null });
+    if (checks.open) await openCheck(checks.open, false);
+  } catch (e) {
+    checks.list = null;
+    if (e.status === 404) checks.error = "The server has no price checks API yet (it is older than open market P5 S2).";
+    else if (e.status === 401) { shopsFailed(e); checks.error = shops.error.message; }
+    else checks.error = e.message || String(e);
+  }
+}
+
+async function openCheck(id, render = true) {
+  checks.open = id;
+  if (!prefs.demo && !checks.details[id]) {
+    if (render) renderShops();
+    try { checks.details[id] = await loadCheck(cfg.apiBase, opAuth.token, id); } catch (e) { checks.error = e.message || String(e); }
+  }
+  if (render) renderShops();
+}
+
+async function openShop(id, render = true) {
+  shops.open = id;
+  if (!prefs.demo && !shops.details[id]) {
+    if (render) renderShops();
+    try { shops.details[id] = await loadShop(cfg.apiBase, opAuth.token, id); } catch (e) { shopsFailed(e); }
+  }
+  if (render) renderShops();
+}
+
+// The three web actions. Demo mode changes only the page's copy and says so.
+async function runShopAction(id, action, body) {
+  if (shops.busy) return;
+  const done = { approve: "Approved", reject: "Rejected", block: "Blocked" }[action];
+  if (prefs.demo) {
+    const d = shops.details[id];
+    const status = { approve: "ACTIVE", reject: "REJECTED", block: "BLOCKED" }[action];
+    d.shop.status = status; d.shop.since = Date.now(); d.shop.decidedAt = Date.now();
+    if (action === "reject") d.shop.rejectReason = body.reason;
+    d.log.push({ at: Date.now(), actor: "operator", actorRef: shops.operator, action, detail: body.evidence || body.reason || null });
+    toast(`${done} ${id} — demo only, nothing was sent.`);
+    renderShops();
+    return;
+  }
+  shops.busy = true;
+  renderShops();
+  try {
+    const d = await shopAction(cfg.apiBase, opAuth.token, id, action, body);
+    shops.details[id] = d;
+    shops.list = shops.list.map((s) => (s.id === id ? d.shop : s));
+    toast(`${done} ${id}.`);
+  } catch (e) {
+    if (e.code === "wrong_status") toast(`Not done: ${id} is ${e.detail || "in another status"} now. Refreshing.`);
+    else if (e.code === "invalid") toast(`Not done: check “${e.detail}”.`);
+    else { shopsFailed(e); toast(shops.error.message); }
+    shops.busy = false;
+    return refreshShops();
+  }
+  shops.busy = false;
+  renderShops();
+}
+
+const shopName = (s) => s.nameHe || s.nameEn || s.legalName || s.id;
+const badge = (cls, text, title = "") => `<span class="badge ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
+const when = (ms) => (ms ? `<span title="${esc(new Date(ms).toLocaleString())}">${ageText(ms)}</span>` : "—");
+
+function registryBadge(r) {
+  if (!r) return badge("", "Not checked yet");
+  const [cls, text] = REGISTRY[r.outcome] || ["", human(r.outcome.toLowerCase())];
+  const m = r.nameMatch && NAME_MATCH[r.nameMatch];
+  return badge(cls, text, r.status ? `Registry status: ${r.status}` : "") + (m ? " " + badge(m[0], m[1]) : "");
+}
+
+function shopRow(s) {
+  const open = shops.open === s.id;
+  const flags = [
+    s.possibleDuplicate ? badge("bad", "Possible duplicate") : "",
+    s.missing.length ? badge("warn", `Missing ${s.missing.length}`, s.missing.join(", ")) : "",
+    s.status === "ACTIVE" && !s.ownerConsent ? badge("warn", "Owner consent pending", "Decision 67 (в): not listed until the owner accepts the rules in the system") : "",
+    s.rejectReason ? badge("", REJECT_REASONS[s.rejectReason] || s.rejectReason) : "",
+    s.legalFilledAt ? badge("warn", "Owner filled legal data", "Decision 72 (в): first fill after a visit, not reviewed again; see the log") : "",
+  ].join(" ");
+  return `<tr class="shop-row${open ? " open" : ""}">
+    <td><button class="row-toggle" data-shop-open="${esc(s.id)}" aria-expanded="${open}">
+      <span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      <span><bdi class="shop-name">${esc(shopName(s))}</bdi><small>${esc(s.id)}${s.origin === "self" ? "" : ` · ${esc(s.origin)}`}</small></span></button></td>
+    <td>${esc(KIND_NAMES[s.businessKind] || "—")}</td>
+    <td>${esc(s.cities.join(", ") || "—")}${s.branches > 1 ? ` <small class="muted">${s.branches} branches</small>` : ""}</td>
+    <td class="num">${when(s.status === "SUBMITTED" ? s.submittedAt : s.since)}</td>
+    <td>${registryBadge(s.registry)}</td>
+    <td>${flags}</td>
+  </tr>${open ? `<tr class="shop-detail-row"><td colspan="6">${shopDetailHtml(s.id)}</td></tr>` : ""}`;
+}
+
+function registryLink(number) {
+  const filters = encodeURIComponent(JSON.stringify({ "מספר חברה": Number(number) }));
+  return `https://data.gov.il/api/3/action/datastore_search?resource_id=${REGISTRY_RESOURCE}&filters=${filters}`;
+}
+
+function shopDetailHtml(id) {
+  const d = shops.details[id];
+  if (!d) return `<p class="card-empty">Loading the application…</p>`;
+  const s = d.shop;
+  const dealer = s.businessKind === "DEALER";
+  const number = dealer
+    ? `<span class="muted">Sole proprietor: his ID number, never stored (HMAC only). Check the certificate by hand.</span>`
+    : d.businessNumber
+      ? `<code>${esc(d.businessNumber)}</code> · <a href="${esc(registryLink(d.businessNumber))}" target="_blank" rel="noopener">registry record</a>`
+      : "—";
+  const field = (label, value) => `<dt>${label}</dt><dd>${value}</dd>`;
+  const pub = d.publication
+    ? `${esc(human(d.publication.status.toLowerCase()))}${d.publication.reason ? ` · ${esc(human(d.publication.reason.toLowerCase()))}` : ""}${d.publication.hidesAt ? ` · hides ${esc(new Date(d.publication.hidesAt).toLocaleDateString())}` : ""}`
+    : `<span class="muted">no price list yet</span>`;
+  const checks = d.checks.slice().reverse().map((c) => `<li>${when(c.at)} · ${esc(c.source)} · ${c.source === "registry" ? registryBadge(c) : esc(human(c.outcome.toLowerCase()))}${c.evidence ? ` · ${esc(EVIDENCE[c.evidence] || c.evidence)}` : ""}
+      ${c.registryName ? `<small><bdi>${esc(c.registryName)}</bdi>${c.registryType ? ` · ${esc(c.registryType)}` : ""}${c.registryStatus ? ` · ${esc(c.registryStatus)}` : ""}${c.registryCity ? ` · ${esc(c.registryCity)}` : ""}</small>` : ""}
+      ${c.nextCheckAt && c.outcome === "UNAVAILABLE" ? `<small>asked again ${esc(new Date(c.nextCheckAt).toLocaleString())}</small>` : ""}</li>`).join("");
+  const branches = d.branches.map((b) => {
+    const q = encodeURIComponent(`${b.address}, ${b.city || ""}`);
+    return `<li><bdi>${esc(b.name)}</bdi> <small><bdi>${esc(b.address)}</bdi>, ${esc(b.city || b.cityCode || "?")} · <a href="https://www.openstreetmap.org/search?query=${q}" target="_blank" rel="noopener">map</a>${b.lat != null ? " · point set" : ""}</small></li>`;
+  }).join("");
+  const log = d.log.slice(-12).reverse().map((l) => `<li>${when(l.at)} · <b>${esc(l.action)}</b> · ${esc(l.actor)}${l.actorRef ? ` <small>${esc(l.actorRef)}</small>` : ""}${l.detail ? ` <small>${esc(l.detail)}</small>` : ""}</li>`).join("");
+  return `<div class="shop-detail">
+    <div>
+      <h3>Application</h3>
+      <dl class="facts">
+        ${field("Legal name", s.legalName ? `<bdi>${esc(s.legalName)}</bdi>` : "—")}
+        ${field("Sign", `<bdi>${esc(s.nameHe || "—")}</bdi>${s.nameEn && s.nameEn !== s.nameHe ? ` · ${esc(s.nameEn)}` : ""}`)}
+        ${field("Kind", esc(KIND_NAMES[s.businessKind] || "—"))}
+        ${field("Number", number)}
+        ${field("Contact", [d.contactName, d.contactEmail, d.contactPhone].filter(Boolean).map(esc).join(" · ") || "—")}
+        ${field("Rules", s.ownerConsent ? `accepted (${esc(d.termsVersion || "?")})` : "not accepted by the owner in the system")}
+        ${field("Publication", pub)}
+        ${d.duplicates.length ? field("Same number", d.duplicates.map(esc).join(", ")) : ""}
+        ${s.missing.length ? field("Missing", esc(s.missing.join(", "))) : ""}
+        ${s.legalFilledAt ? field("Owner filled", `legal data ${when(s.legalFilledAt)}, kept active (decision 72 (в)); check it against the visit`) : ""}
+        ${d.note ? field("Note", esc(d.note)) : ""}
+      </dl>
+      <h3>Branches</h3><ul class="plain">${branches || "<li class='muted'>none</li>"}</ul>
+    </div>
+    <div>
+      <h3>Business checks</h3><ul class="plain">${checks || "<li class='muted'>none yet</li>"}</ul>
+      <h3>Log</h3><ul class="plain">${log}</ul>
+    </div>
+    <div class="shop-actions">${shopActionsHtml(s)}</div>
+  </div>`;
+}
+
+function shopActionsHtml(s) {
+  const dis = shops.busy ? " disabled" : "";
+  const id = esc(s.id);
+  const note = `<input name="note" maxlength="256" placeholder="Note (only you see it)" aria-label="Note" />`;
+  const opts = (map, only) => Object.entries(map).filter(([k]) => !only || only.includes(k)).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  const forms = [];
+  if (s.status === "SUBMITTED" || s.status === "DRAFT") {
+    const draft = s.status === "DRAFT";
+    forms.push(`<form class="act" data-shop-action="approve" data-shop="${id}">
+      <h4>Approve</h4>
+      <p class="muted">${draft ? "A draft is activated only after a visit (decision 68): it can send price lists; it is listed only after the owner accepts the rules." : "Always by hand, even when the registry says active (decision 67 (е))."}</p>
+      <select name="evidence" aria-label="Evidence" required>${draft ? opts(EVIDENCE, ["visit"]) : `<option value="">What is it based on?</option>${opts(EVIDENCE)}`}</select>
+      ${note}<button class="btn btn-primary"${dis}>Approve</button></form>`);
+  }
+  if (s.status === "SUBMITTED") {
+    forms.push(`<form class="act" data-shop-action="reject" data-shop="${id}">
+      <h4>Reject</h4><p class="muted">The shop sees the reason in its language; it can fix the application and send it again.</p>
+      <select name="reason" aria-label="Reason" required><option value="">Reason</option>${opts(REJECT_REASONS)}</select>
+      ${note}<button class="btn btn-ghost"${dis}>Reject</button></form>`);
+  }
+  if (s.status === "ACTIVE") {
+    forms.push(`<form class="act" data-shop-action="block" data-shop="${id}">
+      <h4>Block</h4><p class="muted">Stops its price lists and signs every member out; a listed shop is suspended.</p>
+      <input name="confirm" required autocomplete="off" spellcheck="false" placeholder="Type ${id} to confirm" aria-label="Type the shop id to confirm" />
+      ${note}<button class="btn btn-danger"${dis}>Block</button></form>`);
+  }
+  forms.push(`<p class="cli muted">Publishing, unblocking and deleting stay on the laptop: <code>server shop-accounts --show=${id}</code>, <code>--unblock=${id}</code>, <code>server shops --publish=${id}</code>.</p>`);
+  return forms.join("");
+}
+
+function shopsBody() {
+  if (!prefs.demo && !opAuth) {
+    return `<div class="op-signin">
+      <p>Sign in with an operator’s Google account to see the applications. The page sends Google’s ID token to the Solik server, which checks the email against <code>SAL_OPERATOR_EMAILS</code>; no key is stored here.</p>
+      <div id="shops-gsi" class="gsi-slot">${cfg.clientId ? "" : esc(NOT_SET_UP)}</div>
+      ${shops.error ? `<div class="card-error"><strong>Couldn’t load.</strong> ${esc(shops.error.message)}</div>` : ""}
+    </div>`;
+  }
+  if (shops.error) return `<div class="card-error"><strong>Couldn’t load.</strong> ${esc(shops.error.message)}</div>`;
+  if (!shops.list) return `<p class="card-empty">Loading…</p>`;
+  const tab = SHOP_TABS.find((t) => t.key === shops.tab) || SHOP_TABS[0];
+  const count = (t) => (t.statuses ? shops.list.filter((s) => t.statuses.includes(s.status)).length : t.key === "reports" ? reportsOpenTotal() : checks.list ? checks.due : "–");
+  const tabs = `<div class="shop-tabs seg" role="tablist" aria-label="Applications">${SHOP_TABS.map((t) =>
+      `<button role="tab" data-shop-tab="${t.key}" aria-selected="${t.key === tab.key}" class="${t.key === tab.key ? "active" : ""}">${t.label} <span class="count">${count(t)}</span></button>`).join("")}</div>`;
+  if (!tab.statuses) return tabs + (tab.key === "reports" ? reportsHtml() : checksHtml());
+  const rows = shops.list.filter((s) => tab.statuses.includes(s.status));
+  return `${tabs}
+    <div class="table-wrap"><table class="tbl shops">
+      <thead><tr><th>Shop</th><th>Kind</th><th>City</th><th class="num">${tab.key === "waiting" ? "Applied" : "Since"}</th><th>Registry</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map(shopRow).join("") : `<tr><td colspan="6" class="muted">Nothing here.</td></tr>`}</tbody>
+    </table></div>`;
+}
+
+// ── Price checks (open market P5 S2): read only ───────────────────────────────
+
+const CHECK_FILTERS = [
+  { key: "due", label: "Due", test: (c) => c.kind !== "USER" && (c.status === "OPEN" || c.status === "STARTED") },
+  { key: "open", label: "Open", test: (c) => ["OPEN", "STARTED", "SUBMITTED", "REVIEW"].includes(c.status) },
+  { key: "all", label: "All", test: () => true },
+];
+const CHECK_KIND = { INITIAL: "Initial", RECHECK: "Re-check", USER: "Users’" };
+const CHECK_CAUSE = {
+  FIRST_FEED: "First price list", FAILED_FOLLOWUP: "New list after a failure", RETURN_AFTER_STALE: "Back after a stale list", RETURN_AFTER_DELIST: "Back after taking itself off",
+  EXPIRING: "Check ends soon", RANDOM: "Random day", PRICE_JUMP: "Many prices changed", USER_FAIL: "Users found differences",
+  USER_ROUND: "Users’ round", OPERATOR: "By hand",
+};
+const CHECK_STATUS = {
+  OPEN: ["", "Open"], STARTED: ["warn", "Started"], SUBMITTED: ["warn", "Submitted"], REVIEW: ["warn", "Review"],
+  PASSED: ["ok", "Passed"], FAILED: ["bad", "Failed"], INCONCLUSIVE: ["warn", "Inconclusive"], EXPIRED: ["", "Expired"], CANCELLED: ["", "Cancelled"],
+};
+const OUTCOME = {
+  MATCH: ["ok", "Matches"], PROMO_MATCH: ["ok", "Promotion matches"], MISMATCH: ["bad", "Differs"],
+  NOT_FOUND: ["", "Not on the shelf"], NO_TAG: ["warn", "No tag"],
+};
+const money = (agorot) => (agorot == null ? "—" : `₪${(agorot / 100).toFixed(2)}`);
+const per = (weighed) => (weighed ? "/kg" : "");
+const checkBadge = (status) => badge(...(CHECK_STATUS[status] || ["", human(status.toLowerCase())]));
+const share = (permille) => `${(permille / 10).toFixed(permille % 10 ? 1 : 0)}%`;
+
+function checkResult(c) {
+  if (c.checked == null) return c.status === "STARTED" ? `<span class="muted">on the shelf now</span>` : "—";
+  return `${c.matched} of ${c.checked} match${c.applied ? ` ${badge("", "written", "Written to the branch’s label")}` : ""}`;
+}
+
+function checkRow(c) {
+  const open = checks.open === c.id;
+  return `<tr class="shop-row${open ? " open" : ""}">
+    <td><button class="row-toggle" data-check-open="${esc(c.id)}" aria-expanded="${open}">
+      <span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      <span><bdi class="shop-name">${esc(c.shopName || c.shop)}</bdi><small><bdi>${esc(c.branch || c.store)}</bdi> · ${esc(c.id)}</small></span></button></td>
+    <td>${esc(CHECK_KIND[c.kind] || c.kind)}<small class="muted block">${esc(CHECK_CAUSE[c.cause] || human(c.cause.toLowerCase()))}</small></td>
+    <td>${checkBadge(c.status)}${c.overdue ? " " + badge("bad", "Overdue", "Open longer than the policy’s days: shop-check-due") : ""}</td>
+    <td class="num">${when(c.createdAt)}${c.openUntil && c.status === "OPEN" ? `<small class="muted block">until ${esc(new Date(c.openUntil).toLocaleDateString())}</small>` : ""}</td>
+    <td>${checkResult(c)}</td>
+  </tr>${open ? `<tr class="shop-detail-row"><td colspan="5">${checkDetailHtml(c.id)}</td></tr>` : ""}`;
+}
+
+function checksHtml() {
+  if (checks.error && !checks.list) return `<div class="card-error"><strong>Couldn’t load the price checks.</strong> ${esc(checks.error)}</div>`;
+  if (!checks.list) return `<p class="card-empty">Loading…</p>`;
+  const f = CHECK_FILTERS.find((x) => x.key === checks.filter) || CHECK_FILTERS[0];
+  const rows = checks.list.filter(f.test);
+  const sub = CHECK_FILTERS.map((x) => `<button data-check-filter="${x.key}" aria-pressed="${x.key === f.key}" class="${x.key === f.key ? "active" : ""}">${x.label} <span class="count">${checks.list.filter(x.test).length}</span></button>`).join("");
+  return `<div class="checks-head">
+      <div class="seg seg-small" role="group" aria-label="Which checks">${sub}</div>
+      <p class="muted">The server creates checks by itself (first price list, a check that ends, a random day). You see them here; you do them at the shop with <code>server price-check</code> on the laptop.${checks.overdue ? ` ${badge("bad", `${checks.overdue} overdue`)}` : ""}</p>
+    </div>
+    <div class="table-wrap"><table class="tbl shops checks">
+      <thead><tr><th>Branch</th><th>Kind</th><th>Status</th><th class="num">Created</th><th>Result</th></tr></thead>
+      <tbody>${rows.length ? rows.map(checkRow).join("") : `<tr><td colspan="5" class="muted">${f.key === "due" ? "Nothing to check now." : "Nothing here."}</td></tr>`}</tbody>
+    </table></div>`;
+}
+
+function checkLine(i) {
+  const [cls, text] = i.outcome ? OUTCOME[i.outcome] || ["", human(i.outcome.toLowerCase())] : ["", ""];
+  const shelf = i.outcome === "MISMATCH"
+    ? `${money(i.seenPrice)}${per(i.weighed)} <small class="muted">${i.direction === "HIGHER" ? "dearer on the shelf" : "cheaper on the shelf"}</small>`
+    : i.outcome ? badge(cls, text) : `<span class="muted">not answered</span>`;
+  const list = i.expectedPrice == null ? `<span class="muted" title="Shown once answered: you don’t fit the answer to the list">hidden</span>`
+    : `${money(i.expectedPrice)}${per(i.weighed)}${i.expectedPromo != null ? `<small class="muted block">promotion ${money(i.expectedPromo)}</small>` : ""}`;
+  return `<tr><td class="num">${i.ord}</td><td><bdi>${esc(i.name)}</bdi><small class="muted block"><code>${esc(i.productCode)}</code> · ${esc(i.stratum.toLowerCase())}</small></td>
+    <td class="num">${list}</td><td>${shelf}</td></tr>`;
+}
+
+function checkCli(c) {
+  const id = esc(c.id);
+  if (c.status === "OPEN") return `At the shop: <code>server price-check --sheet=${id}</code> picks and freezes the items (print it or keep it on the phone).`;
+  if (c.status === "STARTED") return `Answers: <code>server price-check --record=${id} --item=N --match</code> (or <code>--seen=12.90</code>, <code>--not-found</code>, <code>--no-tag</code>), then <code>--close=${id}</code>.`;
+  return `On the laptop: <code>server price-check --show=${id}</code>.`;
+}
+
+function checkDetailHtml(id) {
+  const d = checks.details[id];
+  if (!d) return `<p class="card-empty">Loading the check…</p>`;
+  const c = d.check;
+  const field = (label, value) => `<dt>${label}</dt><dd>${value}</dd>`;
+  const answered = d.items.filter((i) => i.outcome).length;
+  const items = d.items.length
+    ? `<div class="table-wrap"><table class="tbl items">
+        <thead><tr><th class="num">№</th><th>Item</th><th class="num">List</th><th>On the tag</th></tr></thead>
+        <tbody>${d.items.map(checkLine).join("")}</tbody></table></div>`
+    : `<p class="muted">No items yet: the server picks them when the check starts (<code>--sheet</code>), so nobody knows them before.</p>`;
+  const written = d.written.map((w) => `<li>${when(w.at)} · ${checkBadge(w.result === "VERIFIED" ? "PASSED" : "FAILED")} ${esc(CHECK_KIND[w.kind] || w.kind)} · ${w.matched} of ${w.checked} <small>${esc(w.tasks)} · ${esc(w.actor)}</small></li>`).join("");
+  const notices = d.notices.map((n) => `<li>${when(n.createdAt)} · <code>${esc(n.code)}</code>${n.seenAt ? " · seen" : ` <small>not seen by the shop yet</small>`}</li>`).join("");
+  const others = d.branchTasks.map((t) => `<li><button class="linkish" data-check-open="${esc(t.id)}">${esc(t.id)}</button> · ${esc(CHECK_KIND[t.kind] || t.kind)} · ${checkBadge(t.status)} · ${when(t.createdAt)}${t.checked != null ? ` · ${t.matched} of ${t.checked}` : ""}</li>`).join("");
+  return `<div class="shop-detail">
+    <div>
+      <h3>Check</h3>
+      <dl class="facts">
+        ${field("Branch", `<bdi>${esc(c.branch || c.store)}</bdi> <small class="muted">${esc(c.store)}</small>`)}
+        ${field("Why", esc(CHECK_CAUSE[c.cause] || c.cause))}
+        ${field("Sample", `${c.sampleSize} items${c.extended ? ` + ${c.extendSize}` : ""} · at least ${c.minChecked} found`)}
+        ${field("Passes", `≥ ${share(c.passPermille)} match · fails below ${share(c.failPermille)}`)}
+        ${c.openUntil ? field("Open until", esc(new Date(c.openUntil).toLocaleString())) : ""}
+        ${c.startedAt ? field("Started", when(c.startedAt)) : ""}
+        ${c.submittedAt ? field("On the shelf", esc(new Date(c.submittedAt).toLocaleString())) : ""}
+        ${c.checked != null ? field("Counted", `${c.matched} match, ${c.mismatched} differ · ${c.notFound} not found · ${c.noTag} without a tag`) : ""}
+        ${c.status === "STARTED" ? field("Answered", `${answered} of ${d.items.length}`) : ""}
+        ${c.feedChanged ? field("Note", "A new price list arrived during the check; the verdict is on the list as it was at the start.") : ""}
+        ${c.note ? field("Note", esc(c.note)) : ""}
+      </dl>
+      <h3>Written to the branch</h3><ul class="plain">${written || "<li class='muted'>nothing yet</li>"}</ul>
+      <h3>Notices to the shop</h3><ul class="plain">${notices || "<li class='muted'>none for this check</li>"}</ul>
+      ${others ? `<h3>Other checks of the branch</h3><ul class="plain">${others}</ul>` : ""}
+    </div>
+    <div>
+      <h3>Items</h3>${items}
+    </div>
+    <p class="cli muted">${checkCli(c)} Recording stays on the laptop (decision 69): this page only shows.</p>
+  </div>`;
+}
+
+// --- Reports (P8 S4): read only ---
+// Shoppers' reports (open market P8 S4): the operator's queues, read from the Solik server's /v1/admin/reports API with the
+// same ID token as the queue. Reads only: every decision (confirm, reject, count or reject a bursting shop's reports) is
+// `server reports` on the laptop (decision 73 (з)). Demo mode reads demo-data.json and sends nothing.
+
+const REPORT_QUEUES = [
+  { key: "frozen", label: "Frozen", note: "A shop’s reports held back by a burst: they count only once the operator counts them." },
+  { key: "gone", label: "Closed or moved", note: "Shoppers say the branch closed or moved." },
+  { key: "disputed", label: "Disputed", note: "The shop answered “not agreed”. Its text is shown in the case, to the operator only." },
+  { key: "hours", label: "Hours", note: "Branches whose hours shoppers question: shown as estimated until the shop saves its hours." },
+  { key: "recheck", label: "Re-check", note: "Price cases waiting for the planner’s re-check budget." },
+];
+const REPORT_KIND = { price: "Price", missing: "Not on the shelf", promo: "Promotion", hours: "Hours", closed: "Closed that day", gone: "Closed or moved" };
+const REPORT_STATE = { OPEN: ["", "Open"], ANSWERED: ["warn", "Answered"], CLOSED: ["", "Closed"] };
+const REPORT_OUTCOME = { CONFIRMED: ["bad", "Confirmed"], NOT_CONFIRMED: ["ok", "Not confirmed"], FIXED: ["ok", "Fixed"], EXPIRED: ["", "Expired"] };
+const REPORT_RESPONSE = { FIXED: "Says: fixed", DISPUTED: "Says: not agreed", NOTED: "Says: noted" };
+const REPORT_DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const reportsView = { queue: "frozen", data: null, summary: null, open: null, details: {}, error: null };
+
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const reportHours = (day, opens, closes) => `${REPORT_DAYS[day] || day} ${opens == null || closes == null ? "closed" : `${hhmm(opens)}–${hhmm(closes)}`}`;
+const reportCount = (key) => (reportsView.summary ? reportsView.summary.queues[key] ?? 0 : "–");
+const reportsOpenTotal = () => (reportsView.summary ? Object.values(reportsView.summary.queues).reduce((a, b) => a + b, 0) : "–");
+
+function reportStateBadge(c) {
+  const [cls, text] = REPORT_STATE[c.state] || ["", human(c.state.toLowerCase())];
+  if (!c.outcome) return badge(cls, text);
+  const [ocls, otext] = REPORT_OUTCOME[c.outcome] || ["", human(c.outcome.toLowerCase())];
+  return `${badge(cls, text)} ${badge(ocls, otext)}`;
+}
+
+function reportProposed(c) {
+  if (c.proposedPrice != null) return money(c.proposedPrice);
+  if (c.proposedDay != null) return esc(reportHours(c.proposedDay, c.proposedOpens, c.proposedCloses));
+  return `<span class="muted">—</span>`;
+}
+
+async function refreshReports() {
+  reportsView.error = null;
+  try {
+    if (prefs.demo) {
+      await ensureDemo();
+      const r = (shops.demo ||= demoTimes(demoData.shops)).reports;
+      reportsView.summary = r.summary;
+      reportsView.details = r.cases;
+      reportsView.data = r.queues[reportsView.queue] || null;
+    } else if (opAuth) {
+      reportsView.summary = await operatorApi(cfg.apiBase, opAuth.token, "/v1/admin/reports/summary");
+      reportsView.data = await operatorApi(cfg.apiBase, opAuth.token, `/v1/admin/reports?queue=${reportsView.queue}&limit=500`);
+    } else {
+      reportsView.summary = null;
+      reportsView.data = null;
+    }
+  } catch (e) {
+    reportsView.summary = null;
+    reportsView.data = null;
+    reportsView.error = e.status === 404 ? "The reports API is off on this server (SAL_REPORTS)." : e.message || String(e);
+  }
+}
+
+async function selectReportQueue(key) {
+  reportsView.queue = key;
+  reportsView.open = null;
+  await refreshReports();
+  renderShops();
+}
+
+async function openReportCase(id) {
+  if (reportsView.open === id) { reportsView.open = null; return renderShops(); }
+  reportsView.open = id;
+  if (!prefs.demo && !reportsView.details[id]) {
+    renderShops();
+    try { reportsView.details[id] = await operatorApi(cfg.apiBase, opAuth.token, `/v1/admin/reports/cases/${encodeURIComponent(id)}`); }
+    catch (e) { reportsView.error = e.message || String(e); }
+  }
+  renderShops();
+}
+
+function reportCaseRow(c) {
+  const open = reportsView.open === c.id;
+  return `<tr class="shop-row${open ? " open" : ""}">
+    <td><button class="row-toggle" data-report-open="${esc(c.id)}" aria-expanded="${open}">
+      <span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      <span><bdi class="shop-name">${esc(c.shopName)}</bdi><small><bdi>${esc(c.store)}</bdi> · ${esc(c.id)}</small></span></button></td>
+    <td>${esc(REPORT_KIND[c.kind] || human(c.kind))}${c.product ? `<small class="muted block"><code>${esc(c.product)}</code></small>` : ""}</td>
+    <td>${reportStateBadge(c)}${c.response ? `<small class="muted block">${esc(REPORT_RESPONSE[c.response] || c.response)}</small>` : ""}</td>
+    <td class="num">${c.reports} · ${c.reporters}<small class="muted block">reports · senders</small></td>
+    <td>${reportProposed(c)}</td>
+    <td class="num">${esc(c.lastDay)}</td>
+  </tr>${open ? `<tr class="shop-detail-row"><td colspan="6">${reportCaseDetailHtml(c.id)}</td></tr>` : ""}`;
+}
+
+function reportCaseDetailHtml(id) {
+  const d = reportsView.details[id];
+  if (!d) return `<p class="card-empty">Loading the case…</p>`;
+  const c = d.case;
+  const field = (label, value) => `<dt>${label}</dt><dd>${value}</dd>`;
+  const days = d.days.map((x) => `<li>${esc(x.day)} · ${x.reports} reports · ${x.senders} senders</li>`).join("");
+  const rows = d.reports.map((r) => {
+    const what = [r.price != null ? `price ${money(r.price)}` : "", r.shown != null ? `shelf ${money(r.shown)}` : "", r.hours ? `hours ${esc(r.hours)}` : ""].filter(Boolean).join(" · ");
+    return `<tr><td>${when(r.at)}</td><td class="num">${r.sender ?? "—"}</td><td>${esc(REPORT_KIND[r.kind] || r.kind)}${what ? `<small class="muted block">${what}</small>` : ""}</td>
+      <td>${r.onSite == null ? "—" : r.onSite ? "yes" : "no"}</td><td>${esc(r.status.toLowerCase())}${r.attested ? ` ${badge("ok", "attested")}` : ""}</td></tr>`;
+  }).join("");
+  const answer = d.response
+    ? `<p>${esc(REPORT_RESPONSE[d.response.kind] || d.response.kind)} · ${when(d.response.at)}</p><blockquote>${esc(d.response.text || "(no text)")}</blockquote><small class="muted">Only the operator reads this text.</small>`
+    : `<p class="muted">The shop has not answered.</p>`;
+  return `<div class="shop-detail">
+    <div>
+      <h3>Case</h3>
+      <dl class="facts">
+        ${field("Branch", `<bdi>${esc(c.shopName)}</bdi> <small class="muted">${esc(c.store)}</small>`)}
+        ${field("State", reportStateBadge(c) + (c.decidedBy ? ` <small class="muted">by ${esc(c.decidedBy)}</small>` : ""))}
+        ${field("Opened", esc(d.openedDay))}
+        ${d.visibleDay ? field("Visible to the shop from", esc(d.visibleDay)) : ""}
+        ${d.closedAt ? field("Closed", when(d.closedAt)) : ""}
+        ${d.filePrice != null ? field("Price in the file", money(d.filePrice)) : ""}
+        ${c.task ? field("Price check", `<code>${esc(c.task)}</code>`) : ""}
+      </dl>
+      <h3>Days</h3><ul class="plain">${days || "<li class='muted'>none</li>"}</ul>
+      <h3>The shop’s answer</h3>${answer}
+    </div>
+    <div>
+      <h3>Reports</h3>
+      ${rows ? `<div class="table-wrap"><table class="tbl items"><thead><tr><th>Time</th><th class="num">Sender</th><th>Report</th><th>On site</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">No reports.</p>`}
+    </div>
+    <p class="cli muted">Decide on the laptop: <code>server reports --case=${esc(c.id)} --confirm</code> or <code>--reject</code>. This page only shows.</p>
+  </div>`;
+}
+
+function reportsHtml() {
+  const q = REPORT_QUEUES.find((x) => x.key === reportsView.queue) || REPORT_QUEUES[0];
+  const seg = `<div class="seg seg-small" role="group" aria-label="Which queue">${REPORT_QUEUES.map((x) =>
+    `<button data-report-queue="${x.key}" aria-pressed="${x.key === q.key}" class="${x.key === q.key ? "active" : ""}">${x.label} <span class="count">${reportCount(x.key)}</span></button>`).join("")}</div>`;
+  const head = `<div class="checks-head">${seg}
+    <p class="muted">${esc(q.note)} Read only: decide on the laptop with <code>server reports --case=ID --confirm | --reject</code>, or <code>server reports --shop=CHAIN --unfreeze | --reject-frozen</code>. Nothing here changes a price, the hours or a shop.</p></div>`;
+  if (reportsView.error) return `${head}<div class="card-error"><strong>Couldn’t load the reports.</strong> ${esc(reportsView.error)}</div>`;
+  if (!reportsView.data) return `${head}<p class="card-empty">Loading…</p>`;
+  const d = reportsView.data;
+  if (q.key === "frozen") {
+    const rows = d.frozen.map((f) => `<tr><td><bdi class="shop-name">${esc(f.shopName)}</bdi><small><code>${esc(f.shop)}</code></small></td><td class="num">${fmt(f.reports)}</td><td class="num">${when(f.since)}</td></tr>`).join("");
+    return `${head}<div class="table-wrap"><table class="tbl shops"><thead><tr><th>Shop</th><th class="num">Reports</th><th class="num">Since</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="3" class="muted">Nothing here.</td></tr>`}</tbody></table></div>`;
+  }
+  if (q.key === "hours") {
+    const rows = d.hours.map((h) => `<tr><td><bdi class="shop-name">${esc(h.shopName)}</bdi><small><code>${esc(h.store)}</code></small></td><td>${esc(h.wasSource || "osm")}</td><td class="num">${h.openCases}</td></tr>`).join("");
+    return `${head}<div class="table-wrap"><table class="tbl shops"><thead><tr><th>Branch</th><th>Hours came from</th><th class="num">Open cases</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="3" class="muted">Nothing here.</td></tr>`}</tbody></table></div>`;
+  }
+  const rows = d.cases.map(reportCaseRow).join("");
+  return `${head}<div class="table-wrap"><table class="tbl shops reports"><thead><tr><th>Case</th><th>Kind</th><th>State</th><th class="num">Reports</th><th>Proposed</th><th class="num">Last day</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="6" class="muted">Nothing here.</td></tr>`}</tbody></table></div>`;
+}
+
+// --- end Reports (P8 S4) ---
+
+function shopsCard() {
+  const who = prefs.demo ? "" : opAuth ? ` Signed in to the server as <b>${esc(shops.operator || opAuth.email)}</b> · <button class="linkish" data-shop-signout>sign out</button>` : "";
+  const sub = `Applications from shops (open market) and the checks of their prices. Approve, reject or block here; everything else, price checks included, stays a command on the laptop.${who}`;
+  return card("Shops", shopsBody(), { span: 12, sub, data: prefs.demo, id: "shops-card" });
+}
+
+function renderShops() {
+  const el = $("#shops-card");
+  if (!el) return;
+  el.outerHTML = shopsCard();
+  mountShopsButton();
+}
+
+// Google renders its own button into the slot (Sign in with Google, ID token flow).
+function mountShopsButton() {
+  const slot = $("#shops-gsi");
+  if (!slot || !cfg.clientId || slot.childElementCount) return;
+  if (!window.google?.accounts?.id) { setTimeout(mountShopsButton, 300); return; }
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  google.accounts.id.renderButton(slot, { type: "standard", theme: dark ? "filled_black" : "outline", size: "large", text: "signin_with", shape: "pill" });
+}
+
+function initOperatorAuth() {
+  if (!cfg.clientId) return;
+  const ready = () => google.accounts.id.initialize({ client_id: cfg.clientId, callback: onIdToken, auto_select: false, cancel_on_tap_outside: true });
+  if (window.google?.accounts?.id) ready();
+  else { const t = setInterval(() => { if (window.google?.accounts?.id) { clearInterval(t); ready(); mountShopsButton(); } }, 100); }
+}
+
+function wireShops() {
+  $("#dashboard").addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-shop-tab]");
+    if (tab) { shops.tab = tab.dataset.shopTab; shops.open = null; return renderShops(); }
+    const filter = e.target.closest("[data-check-filter]");
+    if (filter) { checks.filter = filter.dataset.checkFilter; checks.open = null; return renderShops(); }
+    const reportQueue = e.target.closest("[data-report-queue]");
+    if (reportQueue) return selectReportQueue(reportQueue.dataset.reportQueue);
+    const reportCase = e.target.closest("[data-report-open]");
+    if (reportCase) return openReportCase(reportCase.dataset.reportOpen);
+    const check = e.target.closest("[data-check-open]");
+    if (check) { const id = check.dataset.checkOpen; return checks.open === id ? (checks.open = null, renderShops()) : openCheck(id); }
+    const row = e.target.closest("[data-shop-open]");
+    if (row) { const id = row.dataset.shopOpen; return shops.open === id ? (shops.open = null, renderShops()) : openShop(id); }
+    if (e.target.closest("[data-register-dims]")) return registerMissingDims();
+    if (e.target.closest("[data-shop-signout]")) {
+      if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
+      dropOperator(); shops.list = null; shops.open = null; checks.list = null; checks.open = null; renderShops();
+    }
+  });
+  $("#dashboard").addEventListener("submit", (e) => {
+    const form = e.target.closest("form[data-shop-action]");
+    if (!form) return;
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const id = form.dataset.shop, action = form.dataset.shopAction;
+    const note = (f.note || "").trim() || undefined;
+    if (action === "approve") runShopAction(id, "approve", { evidence: f.evidence, note });
+    else if (action === "reject") runShopAction(id, "reject", { reason: f.reason, note });
+    else if (action === "block") {
+      if ((f.confirm || "").trim() !== id) return toast(`Type ${id} exactly to block it.`);
+      runShopAction(id, "block", { confirm: f.confirm.trim(), note });
+    }
+  });
 }
 
 // ── Controls ─────────────────────────────────────────────────────────────────
@@ -582,6 +1265,7 @@ function wire() {
   $("#btn-signin").addEventListener("click", signIn);
   $("#btn-signout").addEventListener("click", signOut);
   $("#btn-regrant").addEventListener("click", regrant);
+  wireShops();
 }
 
 wire();

@@ -14,9 +14,9 @@ token. It holds no keys, so it can live in a public repo.
 |------|--------------|
 | `index.html` | Layout: top bar, filters, card host |
 | `config.js` | OAuth client ID, GA4 property, BigQuery tables, API base, console links. Public values only |
-| `sources.js` | GA4 Data API + BigQuery queries, and the public API loader → one `MODEL` object (shape documented at the top) |
+| `sources.js` | GA4 Data API + BigQuery queries, the public API loader → one `MODEL` object (shape documented at the top), and the moderation API calls for the Shops card |
 | `app.js` | Filters, Google sign-in, demo mode, rendering of every card |
-| `demo-data.json` | Fake numbers for the **Demo data** switch (30 days per platform, scaled to the range; fake server ages) |
+| `demo-data.json` | Fake numbers for the **Demo data** switch (30 days per platform, scaled to the range; fake server ages; invented shops for the Shops card) |
 | `styles.css` | Solik look: basil green on warm paper, ink, Rubik; light and dark |
 | `publish.sh` | Copies this folder into a fresh clone of the Pages repo and pushes |
 
@@ -36,6 +36,12 @@ localhost needs `http://localhost:8792` in the OAuth client's authorized JavaScr
 - **Server & data** (no sign-in): `/health` status, version and database; number of regions;
   newest and oldest data age; a table per region (stores, chains, bundle size, data age).
   Data older than `staleAfterHours` (26 h) is red.
+- **Shops** (open market P2 S4; its own sign-in, see [Shops card](#shops-card)): the moderation queue — tabs Waiting
+  (`SUBMITTED`), Active, Rejected and blocked, Drafts, and Price checks (P5 S2, read only); per row the sign, kind, city, date, the registry's hint
+  (data.gov.il answer and name match) and flags (possible duplicate, missing fields, owner consent pending). A row
+  opens the application: legal name, a company's number (a sole proprietor's is never stored), contact, branches with an
+  OpenStreetMap link, registry snapshots, publication status, the account log. Actions: **Approve** (evidence: visit,
+  certificate, call-back), **Reject** (reason code), **Block** (type the id to confirm). Nothing else.
 - **Top line:** active users, new users, Solik events (only the events in `docs/analytics.md`),
   crash-free users (both platforms).
 - **Funnel:** onboarded → searched → added to basket → plan generated → plan chosen → trip
@@ -47,8 +53,10 @@ localhost needs `http://localhost:8792` in the OAuth client's authorized JavaScr
 - **Stock and not-on-shelf reports**, **App languages**, **Countries**.
 - **Crashes** per platform (versions and top issues), **Store numbers** (App Store and Play: not connected, see below).
 
-Analytics is opt-in in Solik (Settings → Privacy → Usage statistics, off by default): every
-analytics number covers only the users who opted in. The page says so in the Top line card.
+Since app 1.1.1 (decision 57) basic statistics come from every user: Firebase's own events (installs, sessions,
+versions, countries) and the main path (the Funnel and Plans cards, basket adds). Every other card (deals, recipes, price
+alerts, sharing, sync, stock reports) misses users who turned Settings → Privacy → Detailed usage statistics off; it is on
+by default. Builds before 1.1.1 sent analytics only after an opt-in. The page says so in the Top line card.
 
 ## Setup (Google Cloud project `olik-sal`, once)
 
@@ -116,6 +124,41 @@ browser. The API names this page's origin in `Access-Control-Allow-Origin` for e
 routes (`server/.../web/AdminCors.kt`: `https://recordsmen.github.io` and `http://localhost:8792`); a
 server older than that change answers without the header, and the card shows "Couldn't load" with
 links to the two JSON URLs. Demo mode uses fake server data and never calls the API.
+
+## Shops card
+
+The moderation queue of shop applications (open market P2, decisions 67 and 68). It is the one card that writes:
+
+- **Sign-in.** The card has its own "Sign in with Google" button: Google Identity Services gives the page an **ID
+  token** of the same OAuth client (`config.js` → `clientId`), with only `openid email profile` — no new scope, no
+  key, no client secret. The page sends it as `Authorization: Bearer …` to `https://sal-api.oliksplit.app/v1/admin/shops…`.
+  The token lives in this tab's `sessionStorage` for its hour; then the card asks again. "sign out" in the card (or
+  the top bar's Sign out) forgets it.
+- **What the server checks** (`server/.../shops/account/OperatorAuth.kt`): Google's signature, issuer, `aud` = the
+  admin's client id (`SAL_OPERATOR_GOOGLE_CLIENT_ID`, default the id in `config.js`), times, `email_verified`, and the
+  email in `SAL_OPERATOR_EMAILS`. Anyone else gets the same `401`. Empty `SAL_OPERATOR_EMAILS` → the API doesn't exist
+  (`404`) and the card says so. CORS: only `SAL_ADMIN_ORIGINS` (default `https://recordsmen.github.io`,
+  `http://localhost:8792`); another page's request is refused with `403 origin`.
+- **Only three actions** (decision 67 (з)): approve, reject, block. Publishing, unblocking, deleting, invites and new
+  shops stay commands on the laptop (`server shop-accounts …`, `server shops …`), so a stolen Google session or a
+  changed Pages repo can at worst approve, reject or block an application. Each action is a row in the account's log
+  with the operator's email.
+- **Price checks** (tab, open market P5 S2): the checks of the shops' prices the server created by itself or the
+  operator by command — "Due" (the operator's open tasks), "Open", "All"; a row opens the task: why, sample and
+  thresholds, the items (the list's price of an item stays hidden until it is answered), what was written to the
+  branch, the shop's notices, the branch's other checks, and the command to run. **Read only** (decision 69 (а)):
+  `GET /v1/admin/checks…`; creating, recording and closing a check stay `server price-check` on the laptop.
+- **Reports** (tab, open market P8 S4, only with `SAL_REPORTS`): shoppers' reports in five queues (Frozen, Closed or
+  moved, Disputed, Hours, Re-check); a row opens the case: its days, its reports by sender number, the file price and
+  the shop's answer with its text (the operator only). **Read only**: `GET /v1/admin/reports…`; every decision stays
+  `server reports` on the laptop (decision 73 (з)).
+- **Demo data:** invented shops and price checks from `demo-data.json` → `shops`; actions change only the page and say
+  "demo only".
+
+**Setup (once, Alex):** on the server, `SAL_OPERATOR_EMAILS=<your Google address>` in the launchd job
+`com.olikbobik.sal.serve` (see `server/README.md`). In Google Cloud, the "Solik Admin" client already lists
+`https://recordsmen.github.io` and `http://localhost:8792` as authorized JavaScript origins; for the Sign in with Google
+button on localhost Google also wants plain `http://localhost` in that list.
 
 ## Filters and definitions
 

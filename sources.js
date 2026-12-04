@@ -23,6 +23,16 @@
  *                                  issues:[{id, title, subtitle, type, events, users, lastSeen}] } }
  *   server        { health: { status, version, db },
  *                   regions: [{ id, title, stores, chains, bundleBytes, generatedAt }] }   (loadServer, no GA)
+ *
+ * Shops (moderation, open market P2 S4) are not part of MODEL: app.js keeps them apart, because they use the
+ * operator's Google ID token for the Solik API (loadShops / loadShop / shopAction / loadChecks / loadCheck below), not the GA token.
+ *   list   { operator, shops: [{ id, status, since, origin, nameHe, nameEn, legalName, businessKind, cities[],
+ *            branches, createdAt, submittedAt, decidedAt, rejectReason, registry: { at, outcome, nameMatch, status } | null,
+ *            possibleDuplicate, missing[], ownerConsent, publication }] }
+ *   detail { shop (a list row), businessNumber, contactName, contactEmail, contactPhone, termsVersion, note,
+ *            branches: [{ code, name, address, cityCode, city, lat, lon }], checks: [{ at, source, outcome, evidence,
+ *            registryName, registryType, registryStatus, registryCity, nameMatch, nextCheckAt }],
+ *            log: [{ at, actor, actorRef, action, detail }], duplicates[], publication: { status, reason, since, hidesAt } | null }
  */
 
 // An open funnel: users who fired each event in the range. onboarding_completed is the first step.
@@ -90,6 +100,42 @@ async function loadServer(apiBase) {
   };
 }
 
+// ── Operator API (shops moderation) ──────────────────────────────────────────
+
+// The Solik server's moderation API takes the operator's Google *ID token* (aud = this page's OAuth client) and checks
+// the email against SAL_OPERATOR_EMAILS. Errors come back as { error, detail } codes; ApiError keeps the code in
+// `.code` and the HTTP status in `.status`.
+async function operatorApi(apiBase, idToken, path, body) {
+  let res;
+  try {
+    res = await fetch(apiBase + path, {
+      method: body ? "POST" : "GET",
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${idToken}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new ApiError("The server didn’t answer (the laptop may be asleep).", 0);
+  }
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new ApiError(json.error || `HTTP ${res.status}`, res.status);
+    err.code = json.error || "";
+    err.detail = json.detail || "";
+    throw err;
+  }
+  return json;
+}
+
+const loadShops = (apiBase, idToken) => operatorApi(apiBase, idToken, "/v1/admin/shops?status=all");
+const loadShop = (apiBase, idToken, id) => operatorApi(apiBase, idToken, `/v1/admin/shops/${encodeURIComponent(id)}`);
+// action: "approve" { evidence, note } · "reject" { reason, note } · "block" { confirm, note }. Nothing else exists.
+const shopAction = (apiBase, idToken, id, action, body) =>
+  operatorApi(apiBase, idToken, `/v1/admin/shops/${encodeURIComponent(id)}/${action}`, body);
+// Price checks (open market P5 S2): read only — no call here changes a check.
+const loadChecks = (apiBase, idToken) => operatorApi(apiBase, idToken, "/v1/admin/checks?status=all&limit=500");
+const loadCheck = (apiBase, idToken, id) => operatorApi(apiBase, idToken, `/v1/admin/checks/${encodeURIComponent(id)}`);
+
 // ── GA4 ───────────────────────────────────────────────────────────────────────
 
 const GA_DATA = "https://analyticsdata.googleapis.com/v1beta";
@@ -104,6 +150,30 @@ async function findPropertyId(token, projectNumber) {
     if (firebaseLinks.some((l) => l.project === `projects/${projectNumber}`)) return p.property.split("/")[1];
   }
   throw new Error("No GA4 property is linked to the Firebase project yet (Firebase → Project settings → Integrations → Google Analytics).");
+}
+
+// The custom dimensions the cards read: the app's event parameters and user properties (README "GA4 setup").
+const NEEDED_DIMS = [
+  { parameterName: "source", scope: "EVENT" }, { parameterName: "type", scope: "EVENT" },
+  { parameterName: "chain", scope: "EVENT" }, { parameterName: "kind", scope: "EVENT" },
+  { parameterName: "mode", scope: "EVENT" }, { parameterName: "provider", scope: "EVENT" },
+  { parameterName: "app_language", scope: "USER" }, { parameterName: "qa", scope: "USER" },
+];
+
+/**
+ * Registers the custom dimensions GA4 doesn't know yet (Alex 04.12: every card red after sign-in). Needs a token with
+ * analytics.edit. Returns the names created. GA4 fills them only for events collected after this, within a day.
+ */
+async function registerDims(token, propertyId) {
+  const known = await loadMetadata(token, propertyId);
+  const missing = NEEDED_DIMS.filter((d) => !known.has(`${d.scope === "USER" ? "customUser" : "customEvent"}:${d.parameterName}`));
+  const created = [];
+  for (const d of missing) {
+    await api(token, `https://analyticsadmin.googleapis.com/v1beta/properties/${propertyId}/customDimensions`,
+      { parameterName: d.parameterName, displayName: d.parameterName, scope: d.scope });
+    created.push(d.parameterName);
+  }
+  return created;
 }
 
 // Custom dimensions the property knows (customEvent:source, customUser:app_language, …).

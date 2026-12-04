@@ -6,6 +6,8 @@
 window.SOLIK_CONFIG = {
   // OAuth 2.0 Web client in Google Cloud project olik-sal (Google Auth Platform → Clients).
   // Empty until it is created: see README → Setup, step 3. Demo data works without it.
+  // The Shops card signs in with the same client (Sign in with Google → ID token); the Solik server takes
+  // ID tokens for this client id only (ServerConfig.ADMIN_GOOGLE_CLIENT_ID / SAL_OPERATOR_GOOGLE_CLIENT_ID).
   clientId: "833396243885-pjbekt9ciajl3gcv5l45jb8495dth5on.apps.googleusercontent.com",
 
   // GA4 property linked to the Firebase project (numeric id). Empty = find it at sign-in

@@ -216,6 +216,49 @@ body.loading .cards { opacity: .45; pointer-events: none; }
 .store p { color: var(--muted); font-size: 13px; margin: 8px 0; }
 .not-connected { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); background: var(--track); padding: 2px 8px; border-radius: 999px; }
 
+/* Shops: moderation queue (open market P2 S4) */
+.btn-danger { background: var(--bad); color: var(--on-brand); }
+.btn-danger:hover:not(:disabled) { filter: brightness(.92); }
+.linkish { font: inherit; background: none; border: 0; padding: 0; color: var(--brand); cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
+.badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--track); color: var(--muted); white-space: nowrap; margin: 1px 0; }
+.badge.ok { background: var(--brand-soft); color: var(--brand-strong); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.shop-tabs { margin-top: 14px; flex-wrap: wrap; }
+.shop-tabs .count { font-variant-numeric: tabular-nums; opacity: .75; margin-left: 2px; }
+.tbl.shops td { vertical-align: middle; }
+.row-toggle { font: inherit; display: flex; align-items: flex-start; gap: 8px; background: none; border: 0; padding: 0; color: var(--ink); cursor: pointer; text-align: left; }
+.row-toggle small { display: block; color: var(--faint); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.row-toggle .chev { color: var(--muted); width: 12px; flex: none; }
+.shop-name { font-weight: 600; }
+.shop-row.open td { border-bottom-color: transparent; }
+.shop-detail-row > td { background: var(--paper); border-radius: 0 0 12px 12px; }
+.shop-detail { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; padding: 4px 6px 8px; }
+.shop-detail h3 { font-size: 14px; font-weight: 600; margin: 10px 0 6px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plain small { display: block; color: var(--muted); font-size: 12px; }
+.shop-actions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.act { display: flex; flex-direction: column; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.act h4 { font-size: 14px; margin: 0; }
+.act p { margin: 0; font-size: 12px; }
+.act select, .act input { font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); min-width: 0; }
+.act .btn { align-self: flex-start; }
+.cli { grid-column: 1 / -1; margin: 0; font-size: 12px; }
+.op-signin { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+.op-signin p { margin: 0; color: var(--muted); max-width: 70ch; }
+.gsi-slot { min-height: 44px; color: var(--muted); }
+/* Price checks (open market P5 S2): read only. */
+.block { display: block; }
+.checks-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 12px 0 4px; }
+.checks-head p { margin: 0; font-size: 12px; max-width: 80ch; }
+.seg-small button { font-size: 12px; padding: 4px 10px; }
+.tbl.items td { vertical-align: top; }
+.tbl.items .num { white-space: nowrap; }
+
 .foot { max-width: 1280px; margin: 0 auto; padding: 8px 24px 32px; color: var(--faint); font-size: 12px; }
 
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 13px; z-index: 30; max-width: calc(100% - 32px); }
@@ -226,6 +269,7 @@ body.loading .cards { opacity: .45; pointer-events: none; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .server-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .split { grid-template-columns: 1fr; }
+  .shop-actions { grid-template-columns: 1fr 1fr; }
 }
 /* Phone */
 @media (max-width: 640px) {
@@ -239,6 +283,7 @@ body.loading .cards { opacity: .45; pointer-events: none; }
   .tile-value { font-size: 26px; }
   .card:has(.crash-col) { grid-template-columns: 1fr; }
   .store-grid { grid-template-columns: 1fr; }
+  .shop-detail, .shop-actions { grid-template-columns: 1fr; }
   .funnel-row { grid-template-columns: 1fr auto; }
   .funnel-row .bar-track { grid-column: 1 / -1; grid-row: 2; height: 12px; }
   .range-label { order: 10; width: 100%; }
