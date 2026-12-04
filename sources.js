@@ -398,7 +398,22 @@ async function loadReal(token, cfg, filters, dates, onProgress) {
   let propertyId = cfg.ga4PropertyId, known = new Set(), gaError = null;
   try {
     propertyId = propertyId || await findPropertyId(token, cfg.firebaseProjectNumber);
-    known = await loadMetadata(token, propertyId);
+    try {
+      known = await loadMetadata(token, propertyId);
+    } catch (e) {
+      // Alex 04.12: "User does not have sufficient permissions for this property" on every card. The configured id may
+      // not be the property this account sees for the Solik Firebase project: look it up among the account's own.
+      if (e.status !== 403 || !cfg.ga4PropertyId) throw e;
+      let found = null;
+      try { found = await findPropertyId(token, cfg.firebaseProjectNumber); } catch { /* none visible */ }
+      if (!found || found === propertyId) {
+        throw new ApiError(`This Google account (${filters.email || "the one you signed in with"}) has no access to the GA4 property ` +
+          `${propertyId} of the Solik Firebase project. Sign in with the account that owns Firebase project "${cfg.gcpProject}", ` +
+          `or give this account Viewer access: Google Analytics → Admin → Property access management.`, 403);
+      }
+      propertyId = found;
+      known = await loadMetadata(token, propertyId);
+    }
   } catch (e) { gaError = e; propertyId = null; }
 
   const ctx = { token, cfg, f: filters, dates, propertyId, known };

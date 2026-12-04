@@ -226,6 +226,9 @@ async function onToken(resp) {
   load();
 }
 
+/** The GA4 property the cards last read (the configured one, or the one found for the Firebase project). */
+let lastPropertyId = null;
+
 // The cards' custom dimensions, created in GA4 with a one-off token that may edit the property's settings.
 function registerMissingDims() {
   if (!cfg.clientId || !window.google?.accounts?.oauth2) return toast(NOT_SET_UP + ".");
@@ -235,7 +238,7 @@ function registerMissingDims() {
     callback: async (resp) => {
       if (resp.error) return toast(`Not granted: ${resp.error}`);
       try {
-        const created = await registerDims(resp.access_token, cfg.ga4PropertyId);
+        const created = await registerDims(resp.access_token, lastPropertyId || cfg.ga4PropertyId);
         toast(created.length ? `Registered in GA4: ${created.join(", ")}. Data for them starts from now, within a day.` : "All dimensions were already registered.");
         load();
       } catch (e) { toast(`GA4 refused: ${e.message}`); }
@@ -269,8 +272,9 @@ function signOut() {
 
 async function loadAnalytics(range) {
   if (prefs.demo) return loadDemo(range);
-  const filters = { start: range.start, end: range.end, platform: prefs.platform, includeQa: prefs.includeQa };
+  const filters = { start: range.start, end: range.end, platform: prefs.platform, includeQa: prefs.includeQa, email: auth?.email || "" };
   const result = await loadReal(auth.token, cfg, filters, range);
+  if (result.propertyId) lastPropertyId = result.propertyId;
   if (Object.values(result.errors).some((e) => e.status === 401)) {
     toast("Your Google session expired — sign in again.");
     auth = null;
